@@ -69,3 +69,65 @@ Outputs of the script:
 In order to run the script, deploy the BOPTEST testcase, where the deployment
 guide is in the ``README.md`` file in the root directory. Then, open a terminal
 in the ``/data`` folder and run the script ``python get_html_IO.py``.
+
+## Custom weather for a compiled test case
+
+The weather station drives two interfaces. A Modelica weather reader feeds the
+building. BOPTEST serves forecasts from a CSV file in the same FMU. To run a
+controlled experiment, build a separate FMU with `data/weather.py`. It updates
+the physical weather table, runs the modified model for its reference year,
+and rebuilds the forecast file from all of the station's outputs. The model
+binaries, control inputs, schedules and prices are copied unchanged.
+
+Use Python with NumPy and PyFMI on a platform supported by the source FMU.
+The Python environment of the BOPTEST v0.9.0 worker includes both packages.
+Run the following commands in a writable directory, with the repository
+root as the working directory in this example.
+
+```sh
+python - <<'PY'
+import csv
+from math import cos, pi
+
+with open("conditions.csv", "w", newline="") as stream:
+    writer = csv.writer(stream)
+    writer.writerow(["time", "TDryBul", "HGloHor"])
+    for i in range(193):
+        t = 30 * 86400 + i * 1800
+        sun = max(0, cos(2 * pi * (i / 48 - 0.5)))
+        writer.writerow([t, 270 + 4 * sun, 150 * sun])
+PY
+python data/weather.py testcases/bestest_hydronic/models/wrapped.fmu conditions.csv test-weather.fmu
+```
+
+Use `test-weather.fmu` in a separate test instance. The command refuses to
+overwrite a file. The last JSON record contains the SHA-256 hashes of the
+source, trace and output, the number of requested samples and the maximum
+error for each requested channel. The build fails if the station misses a
+sample by more than 0.01 K or 0.01 W/m². The check is at the supplied
+timestamps. The model interpolates between them. With forecast uncertainty
+enabled, the service can still add its usual forecast error.
+
+### Trace format and scope
+
+* `time` is seconds since the beginning of the model year. Supply unique
+  increasing points on the original forecast grid. Include the warm-up and
+  each hour of the experiment. Omitted hourly records retain their native
+  values. The site, solar geometry and calendar stay fixed.
+* Provide `TDryBul` in kelvin, `HGloHor` in W/m², or both. Temperature
+  changes preserve relative humidity and update the dew point with the
+  Magnus approximation. Other weather fields, including horizontal infrared
+  radiation and wind, come from the source table.
+* Global radiation is assigned to diffuse radiation with zero direct beam.
+  This gives a reproducible forcing when only global horizontal irradiance
+  is known. A model that needs a particular direct/diffuse split needs more
+  information. The TMY reader samples radiation half an hour ahead, so
+  allow for that offset at the end of the year.
+* The tool supports hourly, 30-column Modelica weather tables with a single
+  weather station exposing the forecast variables. Cases with a separate
+  EnergyPlus EPW file or multiple weather tables are outside this scope.
+  The derived artifact is for experiments with custom weather. Keep stock
+  FMUs for standard benchmark comparisons.
+
+Run `python -m unittest testing.test_weather_override` for the archive and
+time-grid tests. Use a real FMU as above to exercise the physical reader.
